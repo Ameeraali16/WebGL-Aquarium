@@ -67,10 +67,10 @@ void main() {
   float litFactor = NdotL * smShadow;
 
   float ambientStr = 0.06;
-  vec3 color = base * ambientStr
-             + base * litFactor * 0.90
-             + vec3(0.4) * spec * smShadow * 0.25;
-
+float shadowDark = mix(0.18, 1.0, smShadow);   // shadowed areas get 0.18, lit areas get 1.0
+vec3 color = base * ambientStr
+           + base * NdotL * 0.90 * shadowDark
+           + vec3(0.4) * spec * smShadow * 0.25;
   float wShadow = waterShadow(v_worldPos);
   color *= wShadow;
 

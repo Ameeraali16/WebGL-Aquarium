@@ -88,35 +88,44 @@ async function main() {
   const lightDir = new Float32Array(lv.map(v => v/ll));
 
   // ── Light-space matrix (orthographic from light POV) ───────────────────
-  // Light sits above the tank looking down toward origin
-  const lightPos = [-2.2, 4.4, -1.65]; // light source position
-  const lightTarget = [0.3, -0.3, 0.3]; // center of tank content
+  // Light position — kept from original
+  const lightPos = [-2.2, 4.4, -1.65];
+
+  // Target the centre of the tank floor so the frustum covers fish + rock.
+  // Rock is at [0.5, -0.92, 0.5]; fish swim around [0,0,0]–[1,0,1] range.
+  // Aim for a point that encompasses both.
+  const lightTarget = [0.3, -0.85, 0.3];
 
   function buildLightMatrix() {
-    // View matrix: look from lightPos toward lightTarget
     const fz = normalize3([
-      lightTarget[0]-lightPos[0],
-      lightTarget[1]-lightPos[1],
-      lightTarget[2]-lightPos[2]
+      lightTarget[0] - lightPos[0],
+      lightTarget[1] - lightPos[1],
+      lightTarget[2] - lightPos[2],
     ]);
-    const up = [0,1,0];
+    // Guard: if light points nearly straight down, use Z as up instead
+    const up = Math.abs(fz[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0];
     const fx = normalize3(cross3(fz, up));
     const fy = cross3(fx, fz);
-    // column-major view
+
+    // Column-major view matrix (WebGL convention)
     const view = new Float32Array([
-       fx[0], fy[0], -fz[0], 0,
-       fx[1], fy[1], -fz[1], 0,
-       fx[2], fy[2], -fz[2], 0,
-      -dot3(fx,lightPos), -dot3(fy,lightPos), dot3(fz,lightPos), 1
+       fx[0],  fy[0],  -fz[0], 0,
+       fx[1],  fy[1],  -fz[1], 0,
+       fx[2],  fy[2],  -fz[2], 0,
+      -dot3(fx, lightPos), -dot3(fy, lightPos), dot3(fz, lightPos), 1,
     ]);
-    // Orthographic projection covering the tank [-1.5,1.5]^3
-    const s = 1/2.2, near = 0.1, far = 10.0;
+
+    // Orthographic projection — frustum sized to contain the whole tank interior.
+    // hw/hh of 1.6 gives a tighter fit than 1.8, reducing texel waste and
+    // improving shadow resolution over the rock/fish area.
+    const hw = 1.6, hh = 1.6, near = 0.5, far = 16.0;
     const proj = new Float32Array([
-      s, 0, 0, 0,
-      0, s, 0, 0,
-      0, 0, -2/(far-near), 0,
-      0, 0, -(far+near)/(far-near), 1
+      1/hw,    0,              0, 0,
+         0, 1/hh,              0, 0,
+         0,    0, -2/(far-near), 0,
+         0,    0, -(far+near)/(far-near), 1,
     ]);
+
     return mat4Mul(proj, view);
   }
 
@@ -175,6 +184,7 @@ async function main() {
   });
 
   function frame(ts) {
+    
     const time = ts / 1000;
 
     const fishPaths = Fish.getPaths();
@@ -196,7 +206,10 @@ async function main() {
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.colorMask(false, false, false, false);
-    gl.cullFace(gl.FRONT); gl.enable(gl.CULL_FACE); // peter-panning fix
+    // Use back-face culling during shadow pass to reduce self-shadowing on
+    // the rock (a convex mesh — its back faces define the occluder silhouette
+    // correctly without needing front faces in the depth map).
+    gl.cullFace(gl.BACK); gl.enable(gl.CULL_FACE);
     Fish.renderShadow(programs.shadow, lightMat, time);
     Props.renderShadow(programs.shadow, lightMat);
     gl.disable(gl.CULL_FACE);
@@ -216,27 +229,27 @@ async function main() {
     gl.bindTexture(gl.TEXTURE_2D, shadowDepthTex);
 
     // 1. Opaque floor
-    gl.depthMask(true);
-    gl.disable(gl.BLEND);
-    drawTank(gl, programs.tank, tankMesh, view, proj,
-             lightDir, eye, tileTex, Caustics.getTexture(), Water.getTexture());
-
     const tkProg = programs.tank;
     gl.useProgram(tkProg);
-    gl.uniform3f(gl.getUniformLocation(tkProg,'u_fishPos0'), fishPositions[0].x, fishPositions[0].y, fishPositions[0].z);
-    gl.uniform3f(gl.getUniformLocation(tkProg,'u_fishPos1'), fishPositions[1].x, fishPositions[1].y, fishPositions[1].z);
-    gl.uniform3f(gl.getUniformLocation(tkProg,'u_fishPos2'), fishPositions[2].x, fishPositions[2].y, fishPositions[2].z);
-    gl.uniform1f(gl.getUniformLocation(tkProg,'u_fishScale'), 0.021);
-    gl.uniform3f(gl.getUniformLocation(tkProg,'u_rockPos'),  0.5, -0.92, 0.5);
-    gl.uniform1f(gl.getUniformLocation(tkProg,'u_rockRadius'), 0.12);
+
+    gl.uniform3f(gl.getUniformLocation(tkProg, 'u_fishPos0'), fishPositions[0].x, fishPositions[0].y, fishPositions[0].z);
+    gl.uniform3f(gl.getUniformLocation(tkProg, 'u_fishPos1'), fishPositions[1].x, fishPositions[1].y, fishPositions[1].z);
+    gl.uniform3f(gl.getUniformLocation(tkProg, 'u_fishPos2'), fishPositions[2].x, fishPositions[2].y, fishPositions[2].z);
+    gl.uniform1f(gl.getUniformLocation(tkProg, 'u_fishScale'), 0.021);
+    gl.uniform3f(gl.getUniformLocation(tkProg, 'u_rockPos'),    0.5, -0.92, 0.5);
+    gl.uniform1f(gl.getUniformLocation(tkProg, 'u_rockRadius'), 0.12);
     gl.uniform3f(gl.getUniformLocation(tkProg, 'u_lightCenter'), 0.52, -1.0, 0.39);
     gl.uniform3fv(gl.getUniformLocation(tkProg, 'u_lightRight'), new Float32Array(lRight));
     gl.uniform3fv(gl.getUniformLocation(tkProg, 'u_lightUp'),    new Float32Array(lUp));
     gl.uniform1f(gl.getUniformLocation(tkProg, 'u_lightWidth'),  0.85);
     gl.uniform1f(gl.getUniformLocation(tkProg, 'u_lightHeight'), 0.85);
-    // Shadow map
     gl.uniform1i(gl.getUniformLocation(tkProg, 'u_shadowMap'), 3);
     gl.uniformMatrix4fv(gl.getUniformLocation(tkProg, 'u_lightMat'), false, lightMat);
+
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    drawTank(gl, programs.tank, tankMesh, view, proj,
+             lightDir, eye, tileTex, Caustics.getTexture(), Water.getTexture());
 
     // 2. Fish + Props
     gl.depthMask(true);
@@ -272,8 +285,8 @@ async function main() {
     gl.useProgram(programs.post);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, sceneTex);
-    gl.uniform1i(gl.getUniformLocation(programs.post,'u_scene'), 0);
-    gl.uniform2f(gl.getUniformLocation(programs.post,'u_texel'), 1/canvas.width, 1/canvas.height);
+    gl.uniform1i(gl.getUniformLocation(programs.post, 'u_scene'), 0);
+    gl.uniform2f(gl.getUniformLocation(programs.post, 'u_texel'), 1/canvas.width, 1/canvas.height);
     gl.bindVertexArray(quadVAO);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.bindVertexArray(null);

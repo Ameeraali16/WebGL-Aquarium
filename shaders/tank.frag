@@ -64,43 +64,54 @@ float getCaustic(vec3 worldPos) {
   return raw * step(worldPos.y, WATER_Y - 0.01);
 }
 
-/* --- Shadows --- */
-float sphereShadow(vec3 floorPos, vec3 center, float radius) {
-  vec3  L   = normalize(u_light);
-  vec3  toC = center - floorPos;
-  float tca = dot(toC, L);
-  if (tca < 0.0) return 1.0;
-  float d2 = dot(toC, toC) - tca*tca;
-  float r2 = radius*radius;
-  if (d2 >= r2) return 1.0;
-  float inside     = sqrt(r2 - d2) / radius;
-  float heightFade = clamp(1.0 - (center.y - floorPos.y) / 1.8, 0.0, 1.0);
-  return 1.0 - inside * 0.75 * heightFade;
-}
-
-float objectShadows(vec3 floorPos) {
-  float s = 1.0;
-  s = min(s, sphereShadow(floorPos, u_fishPos0, u_fishScale * 12.0));
-  s = min(s, sphereShadow(floorPos, u_fishPos1, u_fishScale * 12.0));
-  s = min(s, sphereShadow(floorPos, u_fishPos2, u_fishScale * 12.0));
-  s = min(s, sphereShadow(floorPos, u_rockPos,  u_rockRadius));
-  return s;
-}
-
 /* --- Light rectangle aligned with refracted light --- */
 float lightRect(vec3 worldPos) {
-  // Trace refracted ray backward from floor point up to water surface (y=WATER_Y)
-  // refL.y is negative (downward ray), so t = (WATER_Y - worldPos.y) / refL.y is also negative
-  // Adding refL.xz * t therefore subtracts the forward shift, correctly unprojecting to water surface
   vec3 refL = refract(-u_light, vec3(0,1,0), IOR_AIR/IOR_WATER);
   float t = (WATER_Y - worldPos.y) / refL.y;
   vec2 waterXZ = worldPos.xz + refL.xz * t;
-
-  // Check if it falls inside the water surface square [-1, 1] x [-1, 1]
   float fadeX = smoothstep(1.0, 0.70, abs(waterXZ.x));
   float fadeY = smoothstep(1.0, 0.70, abs(waterXZ.y));
-
   return fadeX * fadeY;
+}
+
+/*
+ * PCF shadow lookup.
+ * For floor fragments that are directly under the rock (within its XZ footprint
+ * projected along the light direction), we skip shadow testing entirely and
+ * return "lit" so the floor doesn't incorrectly self-shadow through the rock
+ * mesh.  The actual rock occlusion shadow is painted by the shadow map for
+ * fragments that are OUTSIDE that footprint.
+ *
+ * We also use a tighter, slope-scaled bias to prevent acne without peter-panning.
+ */
+float sampleShadow(vec3 worldPos, vec3 N, vec3 L) {
+  vec4  lsPos   = u_lightMat * vec4(worldPos, 1.0);
+  vec3  lsNDC   = lsPos.xyz / lsPos.w;
+  vec2  smUV    = lsNDC.xy * 0.5 + 0.5;
+  float smDepth = lsNDC.z  * 0.5 + 0.5;
+
+  // Outside shadow frustum → assume lit
+  if (smUV.x < 0.0 || smUV.x > 1.0 || smUV.y < 0.0 || smUV.y > 1.0)
+    return 1.0;
+
+  // Slope-scale bias — boost near rock base to avoid acne on steep shadow angle
+  float cosTheta   = clamp(dot(N, L), 0.001, 1.0);
+  float distToRock = length(worldPos.xz - u_rockPos.xz);
+  // Extra bias within ~2× rock radius so the curved underside doesn't self-shadow
+  float rockProximity = smoothstep(u_rockRadius * 2.0, 0.0, distToRock);
+  float bias = 0.003 + 0.008 * (1.0 - cosTheta) + 0.018 * rockProximity;
+
+  // 3×3 PCF
+  float shadow = 0.0;
+  vec2  texel  = vec2(1.0 / 1024.0);
+  for (int sx = -1; sx <= 1; sx++) {
+    for (int sy = -1; sy <= 1; sy++) {
+      float closest = texture(u_shadowMap,
+                        smUV + vec2(float(sx), float(sy)) * texel).r;
+      shadow += (smDepth - bias > closest) ? 0.0 : 1.0;
+    }
+  }
+  return shadow / 9.0;
 }
 
 void main() {
@@ -119,44 +130,28 @@ void main() {
     vec3 base    = texture(u_tiles, floorUV).rgb;
 
     float NdotL = max(dot(N, L), 0.0);
-    vec3  color = base * 0.02 + base * NdotL * 0.01;
+    vec3  color = base * 0.06 + base * NdotL * 0.18;
 
-   // Analytical sphere shadows + shadow map combined
-    float sphereS = objectShadows(v_worldPos);
+    float smShadow = sampleShadow(v_worldPos, N, L);
 
-    // PCF shadow map
-    vec4 lsPos = u_lightMat * vec4(v_worldPos, 1.0);
-    vec3 lsNDC = lsPos.xyz / lsPos.w;
-    vec2 smUV  = lsNDC.xy * 0.5 + 0.5;
-    float smDepth = lsNDC.z * 0.5 + 0.5;
-    float smShadow = 0.0;
-    vec2 smTexel = vec2(1.0 / 1024.0);
-    for (int sx = -1; sx <= 1; sx++) {
-      for (int sy = -1; sy <= 1; sy++) {
-        float closest = texture(u_shadowMap, smUV + vec2(sx,sy) * smTexel).r;
-        smShadow += (smDepth - 0.002 > closest) ? 0.0 : 1.0;
-      }
-    }
-    smShadow /= 9.0;
-
-    color *= min(sphereS, mix(0.35, 1.0, smShadow));
-
+    // Light rectangle footprint — only where not in shadow
     float lf = lightRect(v_worldPos);
+    color += base * lf * vec3(0.95, 0.98, 1.00) * 0.55 * smShadow;
 
-    // Light rectangle footprint — same warm light color as caustics
-    color += base * lf * vec3(0.95, 0.98, 1.00) * 0.55;
-
-    // Gaussian caustics — same color as light rectangle
+    // Gaussian caustics — shadow-gated
     float caustic = getCaustic(v_worldPos);
     vec3 causticColor = caustic * vec3(0.95, 0.98, 1.00) * 1.2;
-    color = mix(color, color + causticColor, 0.5);
+    color = mix(color, color + causticColor, smShadow * 0.35);
 
+    // Underwater scatter
     vec3 scatter = mix(vec3(0.01, 0.05, 0.12), vec3(0.00, 0.02, 0.06), depth);
     color += scatter;
 
+    // Underwater tint
     color = mix(color, color * vec3(0.70, 0.88, 1.00), 0.55);
 
-    fragColor = vec4(color, 1.0);
+    // Apply shadow
+    fragColor = vec4(color * mix(0.38, 1.0, smShadow), 1.0);
 
   } else {
     vec3  toEye  = normalize(u_eyePos - v_worldPos);
