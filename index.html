@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <link rel="icon" href="data:,">
+  <meta charset="UTF-8">
+  <title>3D Aquarium</title>
+  <style>
+    * { margin: 0; padding: 0; }
+    body { background: #000; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #info {
+      position: absolute; top: 10px; left: 10px; color: #aef;
+      font: 13px Arial; background: rgba(0,0,0,0.5);
+      padding: 8px 14px; border-radius: 6px; pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="info">Drag: rotate | Scroll: zoom | Click water: ripple</div>
+
+  <script src="js/utils.js"></script>
+  <script src="js/camera.js"></script>
+  <script src="js/water.js"></script>
+  <script src="js/caustics.js"></script>
+  <script src="js/fish.js"></script>
+  <script src="js/props.js"></script>
+  <script src="js/renderer.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
